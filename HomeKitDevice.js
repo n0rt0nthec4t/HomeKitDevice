@@ -254,7 +254,7 @@ export default class HomeKitDevice extends EventEmitter {
   static EVEHOME = undefined; // HomeKitHistory object
   static LOGGER = undefined; // Logging object
   static TYPE = 'base'; // String naming type of device
-  static VERSION = '2026.11.09'; // Code version
+  static VERSION = '2026.12.02'; // Code version
 
   // Persistent context namespace for this class. Subclasses may override to isolate their own context.
   static PERSISTENCE_NAMESPACE = 'HomeKitDevice';
@@ -648,7 +648,7 @@ export default class HomeKitDevice extends EventEmitter {
             this.backend === HomeKitDevice.HAP_NODEJS)
         ) {
           let accessory = this.accessory;
-          let cancelPublication;
+          let cancelPublication = undefined;
           try {
             if (this.backend === HomeKitDevice.HOMEBRIDGE) {
               this.#platform.publishExternalAccessories(HomeKitDevice.PLUGIN_NAME, [this.accessory]);
@@ -906,7 +906,8 @@ export default class HomeKitDevice extends EventEmitter {
       }
       let handlers = listeners.get(type);
 
-      let handler, context;
+      let handler = undefined;
+      let context = undefined;
 
       if (typeof message === 'function') {
         handler = message;
@@ -968,8 +969,8 @@ export default class HomeKitDevice extends EventEmitter {
    */
   #queueMessage(type, operation) {
     let parent = HomeKitDevice.#lifecycleContext.getStore();
-    let caller;
-    let owner;
+    let caller = undefined;
+    let owner = undefined;
     for (let context = parent; context !== undefined; context = context.parent) {
       if (context.active === true) {
         caller ??= context;
@@ -1018,9 +1019,9 @@ export default class HomeKitDevice extends EventEmitter {
         this.#activeLifecycle = context;
       }
       return HomeKitDevice.#lifecycleContext.run(context, async () => {
-        let result;
+        let result = undefined;
         let failed = false;
-        let failure;
+        let failure = undefined;
         try {
           try {
             result = await operation();
@@ -1118,7 +1119,7 @@ export default class HomeKitDevice extends EventEmitter {
     // handler error without preventing remaining cleanup or handlers from running.
     let result = { call: undefined, handler: undefined };
     let failed = false;
-    let failure;
+    let failure = undefined;
     let handled = false;
     let handler = HomeKitDevice.#listeners.get(this.#uuid)?.get(type) ?? [];
     try {

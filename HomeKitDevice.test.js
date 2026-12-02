@@ -356,7 +356,7 @@ test('Matter device type is required only when Matter is the sole Homebridge rep
 });
 
 test('addMatterCluster merges state and command handlers without duplicating the cluster', async () => {
-  let registeredAccessory;
+  let registeredAccessory = undefined;
   let api = {
     version: 2.7,
     hap,
@@ -770,7 +770,7 @@ for (let asynchronous of [false, true]) {
   test('HAP cache retries once within a message after a ' + (asynchronous === true ? 'rejected' : 'thrown') + ' write', async (context) => {
     let attempts = 0;
     let failuresRemaining = 0;
-    let stored;
+    let stored = undefined;
     let warnings = [];
     let api = {
       version: 2.7,
@@ -1281,7 +1281,7 @@ test('lifecycle ordering includes HAP cache writes while other devices continue'
   let entered = Promise.withResolvers();
   let release = Promise.withResolvers();
   let holdCache = false;
-  let stored;
+  let stored = undefined;
   let api = {
     version: 2.7,
     hap,
@@ -1425,7 +1425,7 @@ test('onUpdate can await history with validation, duplicate filtering and all ha
   context.after(() => device.remove());
   let target = { UUID: 'history-target' };
   let calls = [];
-  let last;
+  let last = undefined;
   device.historyService = {
     lastHistory: () => last,
     addHistory(service, entry, gap) {
@@ -1712,7 +1712,7 @@ test('inherited context from a finished child rejoins the active owner in submis
   let entered = Promise.withResolvers();
   let release = Promise.withResolvers();
   context.after(() => release.resolve());
-  let inherited;
+  let inherited = undefined;
   let calls = [];
   device.onUpdate = (data) => {
     inherited ??= AsyncLocalStorage.snapshot();
@@ -1858,7 +1858,7 @@ test('global shutdown isolates a stalled device queue and a rejecting shutdown h
 });
 
 test('overlapping runtime and direct shutdown calls await cleanup and invoke hooks once', { timeout: 1000 }, async (context) => {
-  let shutdown;
+  let shutdown = undefined;
   let registrations = 0;
   let api = {
     version: 2.7,
@@ -1960,7 +1960,7 @@ test('a shutdown hook can await global shutdown without joining its own cleanup'
 test('global shutdown from a finished child still recognises its active hook parent', { timeout: 1000 }, async (context) => {
   let device = new HomeKitDevice(undefined, { version: 2.7, hap }, deviceData('CHILD-GLOBAL-SHUTDOWN'));
   context.after(() => device.remove());
-  let resume;
+  let resume = undefined;
   device.onGet = () => {
     resume = AsyncLocalStorage.snapshot();
   };
@@ -2041,7 +2041,7 @@ for (let type of [HomeKitDevice.UPDATE, HomeKitDevice.SET, HomeKitDevice.REMOVE,
   test('reentrant ' + type + ' rejects without deadlocking or changing nested state', { timeout: 1000 }, async (context) => {
     let device = new HomeKitDevice(undefined, { version: 2.7, hap }, { ...deviceData('REENTRANT-' + type), a: 0, b: 0 });
     context.after(() => device.remove());
-    let nestedFailure;
+    let nestedFailure = undefined;
     device.onUpdate = async () => {
       await setImmediate();
       try {
@@ -2234,7 +2234,7 @@ for (let outcome of ['resolve', 'reject']) {
 }
 
 test('publication rejection concurrent with shutdown still unpublishes the captured accessory', { timeout: 1000 }, async (context) => {
-  let device;
+  let device = undefined;
   let external = AsyncLocalStorage.snapshot();
   class FailingAccessory extends MockAccessory {
     publish() {
@@ -2458,7 +2458,7 @@ test('a hook-created timer callback queues its independent UPDATE',
     context.after(() => device.remove());
     let submitted = Promise.withResolvers();
     let release = Promise.withResolvers();
-    let timerUpdate;
+    let timerUpdate = undefined;
     let fire = () => {
       timerUpdate = device.update({ b: 1 });
       submitted.resolve();
@@ -2507,7 +2507,7 @@ test('async work created by a completed hook can submit a later UPDATE', { timeo
   let device = new HomeKitDevice(undefined, { version: 2.7, hap }, { ...deviceData('INHERITED-CONTEXT'), a: 0, b: 0 });
   context.after(() => device.remove());
   let release = Promise.withResolvers();
-  let later;
+  let later = undefined;
   device.onUpdate = (data) => {
     if (data.b === 0) {
       later = release.promise.then(() => device.update({ b: 1 }));
@@ -3063,10 +3063,10 @@ for (let method of ['shutdown', 'remove']) {
     let entered = Promise.withResolvers();
     let release = Promise.withResolvers();
     let finished = Promise.withResolvers();
-    let resumed;
-    let during;
-    let reset;
-    let cleanup;
+    let resumed = undefined;
+    let during = undefined;
+    let reset = undefined;
+    let cleanup = undefined;
     context.after(async () => {
       release.resolve();
       await finished.promise;
@@ -3111,7 +3111,7 @@ test('timer message rejection is handled and the one-shot timer is removed', { t
   let device = new HomeKitDevice(undefined, { version: 2.7, hap }, deviceData('TIMER-DISPATCH-REJECTION'));
   context.after(() => device.shutdown());
   let warnings = [];
-  let notify;
+  let notify = undefined;
   let fired = new Promise((resolve) => {
     notify = resolve;
   });
@@ -3134,7 +3134,7 @@ for (let asynchronous of [false, true]) {
     let device = new HomeKitDevice(undefined, { version: 2.7, hap }, deviceData('TIMER-LOG-' + asynchronous));
     context.after(() => device.shutdown());
     let warnings = [];
-    let notify;
+    let notify = undefined;
     let fired = new Promise((resolve) => {
       notify = resolve;
     });
@@ -3159,7 +3159,7 @@ test('one-shot timers clean up after a synchronous callback failure', { timeout:
   let device = new HomeKitDevice(undefined, { version: 2.7, hap }, deviceData('TIMER-THROW-ONCE'));
   context.after(() => device.shutdown());
   let calls = 0;
-  let notify;
+  let notify = undefined;
   let fired = new Promise((resolve) => {
     notify = resolve;
   });
@@ -3182,7 +3182,7 @@ test('repeating timers continue after a synchronous callback failure', { timeout
   let device = new HomeKitDevice(undefined, { version: 2.7, hap }, deviceData('TIMER-THROW-REPEAT'));
   context.after(() => device.shutdown());
   let calls = 0;
-  let notify;
+  let notify = undefined;
   let recovered = new Promise((resolve) => {
     notify = resolve;
   });
@@ -3626,7 +3626,7 @@ for (let method of ['onGet', 'onSet']) {
     context.after(() => device.remove());
     device.hap = runtime;
     let add = device.addCharacteristic.bind(device);
-    let characteristic;
+    let characteristic = undefined;
     let receiver = {};
     let args = [{ fixture: true }];
     for (let result of [false, 0, null, undefined, { value: 1 }]) {
@@ -3653,7 +3653,7 @@ test('Matter callback errors use the Matter runtime even when HAP is also availa
   let receiver = {};
   let args = [{ level: 50 }, { connection: 'fixture' }];
   for (let asynchronous of [false, true]) {
-    let failure;
+    let failure = undefined;
     let callback = function (...received) {
       assert.equal(this, receiver);
       assert.deepEqual(received, args);
@@ -4046,8 +4046,8 @@ test('delayed repeating timers skip overlapping asynchronous executions', { time
   let device = new HomeKitDevice(undefined, { version: 2.7, hap }, deviceData('DELAYED-TIMER-CONTRACT'));
   context.after(() => device.remove());
   let calls = 0;
-  let release;
-  let notify;
+  let release = undefined;
+  let notify = undefined;
   let fired = new Promise((resolve) => {
     notify = resolve;
   });
@@ -4189,7 +4189,7 @@ for (let form of ['service', 'empty-service']) {
   test('Eve setup links history after onAdd and consumes temporary configuration: ' + form, async (context) => {
     let originalEve = HomeKitDevice.EVEHOME;
     let linked = [];
-    let historyArgs;
+    let historyArgs = undefined;
     class History {
       EveHome = { evetype: 'switch' };
 
@@ -4202,7 +4202,7 @@ for (let form of ['service', 'empty-service']) {
       }
     }
     HomeKitDevice.EVEHOME = History;
-    let device;
+    let device = undefined;
     context.after(async () => {
       try {
         await device?.remove();
@@ -4213,7 +4213,7 @@ for (let form of ['service', 'empty-service']) {
     device = new HomeKitDevice(undefined, {
       version: 2.7, hap, platformAccessory: MockAccessory, registerPlatformAccessories() {},
     }, { ...deviceData('EVE-LINK'), eveHistory: true });
-    let service;
+    let service = undefined;
     let options = form.startsWith('empty') === true ? {} : { description: 'Switch history', messages: () => {} };
     device.onAdd = () => {
       service = device.addService({ UUID: 'eve-switch' }, 'Switch', undefined,
@@ -4239,7 +4239,7 @@ test('disabled Eve setup removes all Eve characteristics and history services wi
     version: 2.7, hap: { ...hap, Service }, platformAccessory: MockAccessory, registerPlatformAccessories() {},
   }, { ...deviceData('EVE-UNLINK'), eveHistory: false });
   context.after(() => device.remove());
-  let service;
+  let service = undefined;
   device.onAdd = () => {
     service = device.addService({ UUID: 'switch' }, '', undefined, { history: {} });
     assert.equal(Object.getOwnPropertySymbols(service).length, 1);
