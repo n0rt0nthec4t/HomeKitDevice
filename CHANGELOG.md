@@ -2,6 +2,12 @@
 
 All notable changes to the `HomeKitDevice` module are documented in this file.
 
+## 2026.12.05
+
+### Fixed
+
+- Removed cached Eve history services by UUID when history is disabled, including after a restart without registered Eve types, preventing empty history services from invalidating HAP configuration.
+
 ## 2026.11.09
 
 ### Added

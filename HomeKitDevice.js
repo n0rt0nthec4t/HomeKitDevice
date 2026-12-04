@@ -254,7 +254,7 @@ export default class HomeKitDevice extends EventEmitter {
   static EVEHOME = undefined; // HomeKitHistory object
   static LOGGER = undefined; // Logging object
   static TYPE = 'base'; // String naming type of device
-  static VERSION = '2026.12.02'; // Code version
+  static VERSION = '2026.12.05'; // Code version
 
   // Persistent context namespace for this class. Subclasses may override to isolate their own context.
   static PERSISTENCE_NAMESPACE = 'HomeKitDevice';
@@ -1290,16 +1290,19 @@ export default class HomeKitDevice extends EventEmitter {
 
             // Otherwise unlink in case it was previously enabled and has now been disabled.
             if (this.deviceData?.eveHistory !== true) {
+              // Cached history survives a restart even when disabled history has not
+              // registered its custom HAP class. Remove it intact by its stable UUID.
+              if (service?.UUID === 'E863F007-079E-48FF-8F27-9C2605A29F52') {
+                this.accessory.removeService(service);
+                continue;
+              }
+
               for (let characteristic of [...(service.characteristics || [])]) {
                 // EveHome history characteristics have UUIDs that start with E863F1 as defined in HomeKitHistory.js
                 // If we find any, remove them from the service to unlink from EveHome
                 if (characteristic?.UUID?.startsWith?.('E863F1') === true && typeof service?.removeCharacteristic === 'function') {
                   service.removeCharacteristic(characteristic);
                 }
-              }
-
-              if (service?.UUID === this.hap.Service?.EveHomeHistory?.UUID) {
-                this.accessory.removeService(service);
               }
             }
           }

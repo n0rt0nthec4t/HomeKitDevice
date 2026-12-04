@@ -4234,7 +4234,7 @@ for (let form of ['service', 'empty-service']) {
 
 test('disabled Eve setup removes all Eve characteristics and history services without skipping neighbours', async (context) => {
   class Service extends MockService {}
-  Service.EveHomeHistory = { UUID: 'eve-history-service' };
+  Service.EveHomeHistory = { UUID: 'E863F007-079E-48FF-8F27-9C2605A29F52' };
   let device = new HomeKitDevice(undefined, {
     version: 2.7, hap: { ...hap, Service }, platformAccessory: MockAccessory, registerPlatformAccessories() {},
   }, { ...deviceData('EVE-UNLINK'), eveHistory: false });
