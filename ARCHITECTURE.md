@@ -262,7 +262,7 @@ Standalone unpublishing uses one per-device promise tail shared by cancellation,
 
 Each instance orders every externally submitted message through a promise tail. The complete add() operation owns one slot through descriptor creation, registration, initial UPDATE, and publication, using internal dispatch directly within that slot. Its initial UPDATE merges an empty payload with current state rather than submitting a full snapshot. The ordering boundary includes metadata persistence, hooks, state commits, and bridged HAP cache writes. UPDATE therefore builds its merged snapshot only after preceding lifecycle work completes. Caller rejections are preserved while the tail recovers so later submissions can proceed.
 
-REMOVE and SHUTDOWN stop subsequent dispatch; REMOVE remains available after SHUTDOWN for protocol cleanup. A device-scoped async context admits all nested dispatch within the owning queue slot. Each hook orders its own child submissions; the root waits for every descendant before releasing its slot and propagates descendant failures. State and resource handlers claim ownership until their commit or cleanup completes; descendants cannot take overlapping ownership. Ordinary handlers can submit nested state changes without a message whitelist in the queue. Recursive routes and returns through another device to an active ancestor reject to prevent deadlocks. Outstanding cross-device submissions are tracked as potential waits on active contexts; graph traversal rejects a submission that closes a cycle, including independently started dispatches. Counts retain dependencies when several submissions target the same device, and completion releases them.
+REMOVE and SHUTDOWN stop subsequent dispatch; REMOVE remains available after SHUTDOWN for protocol cleanup. A device-scoped async context admits all nested dispatch within the owning queue slot. Each operation tracks only its immediate children. They settle in submission order after their own descendants finish, so failures propagate through the chain before the device releases its queue slot. State and resource handlers claim ownership until their commit or cleanup completes; descendants cannot take overlapping ownership. Ordinary handlers can submit nested state changes without a message whitelist in the queue. Recursive routes and returns through another device to an active ancestor reject to prevent deadlocks. Each queue slot allocates a dependency map on its first cross-device request. Cycle detection follows these dependencies across active devices. Counts distinguish concurrent requests to the same device. Each completion releases its own wait in the original map, even after a later slot starts.
 
 The context becomes inactive on completion so asynchronous work created by a hook can submit later work. HomeKitDevice timer invocation exits the inherited async context before invoking a callback or TIMER dispatch, making timer updates independent submissions even during a suspended hook. GET, TIMER, HISTORY, and custom types use the same queue. Online/offline notifications dispatch internally within the UPDATE slot. Nested work uses the same ownership mechanism for every admitted message type; no history-specific scheduling or command state reconciliation is needed. Command handlers must finish before submitting follow-up state messages; awaiting an UPDATE behind the current command is an invalid dependency.
 
@@ -337,7 +337,7 @@ The `update()`, `set()`, and `history()` wrappers return their instance-message 
 
 ## HAP Accessory Cache Handling
 
-Before message dispatch, HomeKitDevice snapshots the bridged HAP accessory data that it manages in the Homebridge cache. After dispatch it snapshots again.
+HomeKitDevice compares snapshots of bridged HAP cache data before and after dispatch. REMOVE skips this comparison because it discards the accessory. SHUTDOWN still persists hook changes when possible. If the initial snapshot fails, shutdown runs the hooks and releases device resources before reporting the error to the instance caller.
 
 If the snapshot changed, it calls:
 
@@ -532,7 +532,7 @@ When adding or refining subclasses:
 - Device instances are registry-owned until removed or shutdown.
 - Static listeners are removed when the target device is removed or shut down.
 - Bridged HAP structure, metadata, and declared context changes during message handling are automatically pushed to Homebridge.
-- `SET` updates matching keys in `deviceData` after all hooks and registered handlers complete without throwing or rejecting. A trapped handler failure skips this automatic update.
+- `SET` validates the complete proposed device state with the same validator used by UPDATE. It clones changes to existing, defined fields together before hooks run. Handlers receive the original command, and only successful dispatch commits the prepared values.
 - `UPDATE` only invokes `onUpdate()` when data changed or `{ force: true }` is supplied.
 - `ONLINE` and `OFFLINE` are derived from `deviceData.online` transitions during shared metadata updates, including Matter-only devices.
 - `REMOVE` clears HomeKitDevice state aggressively so stale instances can be garbage collected.

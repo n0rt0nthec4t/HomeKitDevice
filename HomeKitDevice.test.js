@@ -1425,7 +1425,7 @@ test('onUpdate can await history with validation, duplicate filtering and all ha
   context.after(() => device.remove());
   let target = { UUID: 'history-target' };
   let calls = [];
-  let last = undefined;
+  let last = null; // The history provider has no previous entry.
   device.historyService = {
     lastHistory: () => last,
     addHistory(service, entry, gap) {
@@ -1817,6 +1817,32 @@ for (let method of ['remove', 'shutdown']) {
   });
 }
 
+test('ignored recursive SET rejects before commit and leaves the queue usable', { timeout: 1000 }, async (context) => {
+  let device = new HomeKitDevice(undefined, { version: 2.7, hap }, { ...deviceData('RECURSIVE-SET'), power: false });
+  context.after(() => device.remove());
+  device.onSet = () => {
+    void device.set({ power: false });
+  };
+  await assert.rejects(device.set({ power: true }), /Reentrant lifecycle message/);
+  assert.equal(device.deviceData.power, false);
+  delete device.onSet;
+  await device.set({ power: true });
+  assert.equal(device.deviceData.power, true);
+});
+
+test('ignored recursive HISTORY rejects the owning UPDATE without losing incoming state', { timeout: 1000 }, async (context) => {
+  let device = new HomeKitDevice(undefined, { version: 2.7, hap }, deviceData('IGNORED-RECURSIVE-HISTORY'));
+  context.after(() => device.remove());
+  let target = { UUID: 'history-target' };
+  device.historyService = { addHistory: () => true };
+  device.onHistory = () => {
+    void device.history(target, { status: 2 });
+  };
+  device.onUpdate = () => device.history(target, { status: 1 });
+  await assert.rejects(device.update({ a: 1 }), /Reentrant lifecycle message/);
+  assert.equal(device.deviceData.a, 1);
+});
+
 test('recursive history rejects instead of deadlocking its owning dispatch', async (context) => {
   let device = new HomeKitDevice(undefined, { version: 2.7, hap }, deviceData('RECURSIVE-HISTORY'));
   context.after(() => device.remove());
@@ -1824,6 +1850,44 @@ test('recursive history rejects instead of deadlocking its owning dispatch', asy
   device.onHistory = () => device.history({ UUID: 'history-target' }, { status: 2 });
   device.onUpdate = () => device.history({ UUID: 'history-target' }, { status: 1 });
   await assert.rejects(device.update({ a: 1 }), /Reentrant lifecycle message/);
+});
+
+test('a failed cache snapshot cannot block shutdown or cause repeated broadcasts', async () => {
+  let api = { version: 2.7, hap, updatePlatformAccessories() {} };
+  let device = new HomeKitDevice(undefined, api, deviceData('SHUTDOWN-SNAPSHOT'));
+  let accessory = new MockAccessory('Broken cache', device.uuid);
+  accessory._associatedPlatform = HomeKitDevice.PLATFORM_NAME;
+  device.accessory = accessory;
+  let reads = 0;
+  accessory.getService = () => {
+    // Bound the old retry loop so a regression fails without hanging the process.
+    if (++reads === 1) {
+      throw new Error('Cache unavailable');
+    }
+  };
+  let hooks = 0;
+  device.onShutdown = () => hooks++;
+  await HomeKitDevice.shutdown();
+  await HomeKitDevice.shutdown();
+  assert.equal(hooks, 1);
+  assert.equal(reads, 1);
+  await device.remove();
+  assert.equal(reads, 1);
+  assert.equal(device.uuid, undefined);
+});
+
+test('shutdown still persists bridged HAP changes made by the shutdown hook', async (context) => {
+  let writes = [];
+  let api = { version: 2.7, hap, updatePlatformAccessories: ([accessory]) => writes.push(accessory.displayName) };
+  let device = new HomeKitDevice(undefined, api, deviceData('SHUTDOWN-WRITE'));
+  context.after(() => device.remove());
+  device.accessory = new MockAccessory('Before', device.uuid);
+  device.accessory._associatedPlatform = HomeKitDevice.PLATFORM_NAME;
+  device.onShutdown = () => {
+    device.accessory.displayName = 'After';
+  };
+  await device.shutdown();
+  assert.deepEqual(writes, ['After']);
 });
 
 test('global shutdown isolates a stalled device queue and a rejecting shutdown hook', { timeout: 1000 }, async (context) => {
@@ -2813,6 +2877,28 @@ test('remove clears listeners registered after shutdown before the UUID is used 
   assert.equal(await next.get({}), undefined);
 });
 
+test('removing a shutdown instance preserves its replacement’s UUID routing and listeners', async (context) => {
+  let api = { version: 2.7, hap };
+  let data = deviceData('REPLACEMENT-OWNERSHIP');
+  let original = new HomeKitDevice(undefined, api, data);
+  let uuid = original.uuid;
+  let calls = [];
+  original.onRemove = () => calls.push('original');
+  await original.shutdown();
+
+  let replacement = new HomeKitDevice(undefined, api, data);
+  context.after(() => replacement.remove());
+  await HomeKitDevice.message(uuid, HomeKitDevice.REMOVE, () => calls.push('replacement'));
+  await HomeKitDevice.message(uuid, HomeKitDevice.GET, () => 'still registered');
+
+  await original.remove();
+  assert.equal(original.uuid, undefined);
+  assert.deepEqual(calls, ['original']);
+  assert.equal(await HomeKitDevice.message(uuid, HomeKitDevice.GET, {}), 'still registered');
+  await replacement.remove();
+  assert.deepEqual(calls, ['original', 'replacement']);
+});
+
 test('registered object handlers traverse prototypes and retain distinct contexts', async (context) => {
   let calls = [];
   class BaseListener {
@@ -3004,6 +3090,79 @@ test('set forwards dispatch failures and waits for asynchronous handlers', async
 
   assert.equal(await device.set(null), undefined);
   assert.equal(calls, 3);
+});
+
+test('SET rejects invalid metadata before handlers and leaves subsequent updates usable', async (context) => {
+  let data = { ...deviceData('SET-METADATA'), temperature: 20 };
+  let device = new HomeKitDevice(undefined, { version: 2.7, hap }, data);
+  context.after(() => device.remove());
+  let calls = [];
+  device.onSet = () => calls.push('hook');
+  await HomeKitDevice.message(device.uuid, HomeKitDevice.SET, () => calls.push('listener'));
+  for (let invalid of [
+    { serialNumber: null }, { manufacturer: '' }, { model: 1 }, { description: undefined }, { softwareVersion: false },
+  ]) {
+    await device.set({ temperature: 22, ...invalid });
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(device.deviceData, data);
+  await device.update({ temperature: 24 });
+  assert.equal(device.deviceData.temperature, 24);
+  await device.set({ description: 'New name' });
+  assert.deepEqual(calls, ['hook', 'listener']);
+  assert.equal(device.deviceData.description, 'New name');
+});
+
+test('standalone SET validates pairing metadata through instance and UUID dispatch', async (context) => {
+  let data = { ...deviceData('SET-PAIRING'), hkUsername: 'AA:BB:CC:DD:EE:FF', hkPairingCode: '123-45-678' };
+  let device = new HomeKitDevice(undefined, { ...hap, HAPLibraryVersion: () => 'test' }, data);
+  context.after(() => device.remove());
+  let calls = 0;
+  device.onSet = () => calls++;
+  await device.message(HomeKitDevice.SET, { hkUsername: 'invalid' });
+  await HomeKitDevice.message(device.uuid, HomeKitDevice.SET, { hkPairingCode: 'invalid' });
+  assert.equal(calls, 0);
+  assert.deepEqual(device.deviceData, data);
+});
+
+test('SET prepares all matching values before hooks and leaves command-only fields available', async (context) => {
+  let data = { ...deviceData('SET-PREPARE'), settings: { enabled: false } };
+  let device = new HomeKitDevice(undefined, { version: 2.7, hap }, data);
+  context.after(() => device.remove());
+  let calls = 0;
+  device.onSet = (values) => {
+    calls++;
+    values.command?.();
+  };
+  await assert.rejects(device.set({ description: 'Partial', settings: () => {} }), { name: 'DataCloneError' });
+  assert.equal(calls, 0);
+  assert.deepEqual(device.deviceData, data);
+
+  let values = { description: 'Valid', settings: { enabled: true } };
+  values.command = () => {
+    values.description = null;
+    values.settings.enabled = false;
+  };
+  await device.set(values);
+  assert.equal(calls, 1);
+  assert.equal(values.description, null);
+  assert.deepEqual(device.deviceData, { ...data, description: 'Valid', settings: { enabled: true } });
+});
+
+test('SET retains validated values while an asynchronous handler is running', async (context) => {
+  let device = new HomeKitDevice(undefined, { version: 2.7, hap }, { ...deviceData('SET-PENDING'), power: false });
+  context.after(() => device.remove());
+  let values = { power: true, description: 'Requested' };
+  device.onSet = async () => {
+    await setImmediate();
+  };
+  let pending = device.set(values);
+  await setImmediate();
+  values.power = false;
+  values.description = null;
+  await pending;
+  assert.equal(device.deviceData.power, true);
+  assert.equal(device.deviceData.description, 'Requested');
 });
 
 test('set detaches committed objects and arrays from caller-owned values', async (context) => {
@@ -3295,10 +3454,12 @@ test('service helpers create and reuse primary and subtype services and remove b
   assert.equal(device.removeService(type), true);
   assert.equal(device.removeService(type), false);
 
-  let instance = new MockService();
+  let instance = Object.assign(new MockService(), type);
   device.accessory.services.push(instance);
+  assert.equal(device.removeService(Object.assign(new MockService(), type)), false);
   assert.equal(device.removeService(instance), true);
   assert.equal(device.accessory.services.includes(instance), false);
+  assert.equal(device.removeService(instance), false);
   device.accessory = {};
   assert.equal(device.addService(type), undefined);
   assert.equal(device.removeService(type), false);
@@ -3507,8 +3668,10 @@ test('characteristic helpers create required and optional characteristics and ap
   assert.equal(characteristic.value, false);
   let optionalCharacteristic = device.addCharacteristic(service, optional);
   assert.deepEqual(operations, ['required', 'optional']);
+  assert.equal(device.removeCharacteristic(service, Object.assign(new MockCharacteristic(), required)), false);
   assert.equal(device.removeCharacteristic(service, characteristic), true);
   assert.equal(service.characteristics.includes(characteristic), false);
+  assert.equal(device.removeCharacteristic(service, characteristic), false);
   assert.equal(device.removeCharacteristic(service, optional), true);
   assert.equal(service.characteristics.includes(optionalCharacteristic), false);
   // Removal must never call HAP's potentially creating lookup.
@@ -4281,6 +4444,39 @@ test('metadata updates remove legacy firmware characteristics and order online n
   assert.equal(calls.some((call) => call[0] === 'error'), true);
 });
 
+for (let online of [true, false]) {
+  let type = online === true ? HomeKitDevice.ONLINE : HomeKitDevice.OFFLINE;
+  test(type + ' failure preserves UPDATE hooks, state and bridged cache writes', async (context) => {
+    let calls = [];
+    let api = {
+      version: 2.7, hap,
+      updatePlatformAccessories([accessory]) {
+        calls.push(['cache', structuredClone(accessory.context.HomeKitDevice)]);
+      },
+    };
+    let data = { ...deviceData('AVAILABILITY-' + type), online: online === false, temperature: 20 };
+    let device = new HomeKitDevice(undefined, api, data, ['online', 'temperature']);
+    context.after(() => device.remove());
+    device.accessory = new MockAccessory(data.description, device.uuid);
+    device.accessory._associatedPlatform = HomeKitDevice.PLATFORM_NAME;
+    let failure = new Error('Notification failed');
+    await HomeKitDevice.message(device.uuid, type, () => {
+      calls.push(['notification', device.deviceData.online]);
+      throw failure;
+    });
+    device.onUpdate = (merged) => calls.push(['update', merged.online, merged.temperature]);
+
+    let incoming = { online, temperature: 22 };
+    await assert.rejects(device.update(incoming), (error) => error === failure);
+    assert.deepEqual(device.deviceData, { ...data, ...incoming });
+    assert.deepEqual(calls, [['notification', data.online], ['update', online, 22], ['cache', incoming]]);
+
+    calls.length = 0;
+    await device.update(incoming);
+    assert.deepEqual(calls, []);
+  });
+}
+
 test('setup rejects a HAP representation without AccessoryInformation before calling onAdd', async (context) => {
   class IncompleteAccessory extends MockAccessory {
     getService() {
@@ -4370,6 +4566,37 @@ test('standalone unpublish failures are logged during cancellation, late complet
   assert.equal(unpublishes, 3);
   assert.equal(device.accessory, undefined);
   assert.equal(warnings.filter((args) => args[0].startsWith('Failed to unpublish')).length, 3);
+});
+
+test('a late cross-device completion cannot release a newer wait on the same device', { timeout: 1000 }, async (context) => {
+  let api = { version: 2.7, hap };
+  let first = new HomeKitDevice(undefined, api, deviceData('WAIT-OWNER'));
+  let second = new HomeKitDevice(undefined, api, deviceData('WAIT-TARGET'));
+  let release = Promise.withResolvers();
+  let waiting = Promise.withResolvers();
+  context.after(() => Promise.all([first.remove(), second.remove()]));
+  second.onGet = (query) => query === 'old' ? release.promise : 'done';
+  first.onGet = () => {
+    void second.get('old');
+  };
+  await first.get();
+
+  // This independent operation runs between the old and new requests.
+  second.onMessage = async () => {
+    await waiting.promise;
+    await assert.rejects(first.get(), /cross-device wait cycle/);
+  };
+  let probe = second.message('probe');
+  first.onGet = () => {
+    let request = second.get('new');
+    waiting.resolve();
+    return request;
+  };
+  let current = first.get();
+  await waiting.promise;
+  release.resolve();
+  await probe;
+  assert.equal(await current, 'done');
 });
 
 test('multiple outstanding requests to another device settle independently and release queue waits', async (context) => {

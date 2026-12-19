@@ -2,6 +2,23 @@
 
 All notable changes to the `HomeKitDevice` module are documented in this file.
 
+## 2026.12.20
+
+### Changed
+
+- Limited publication cancellation to standalone HAP devices and serialised all unpublish attempts through one cleanup method
+- Tracked each nested message once under its immediate caller and allocated cross-device wait tracking only when needed
+
+### Fixed
+
+- Validated SET changes against required metadata and standalone pairing fields before calling handlers. SET now snapshots matching values together so cloning failures cannot leave partial writes and later payload changes cannot alter the commit.
+- Kept UPDATE hooks, device state and bridged cache writes in sync when an online or offline notification fails
+- Prevented failed HAP cache snapshots from blocking shutdown cleanup or causing repeated shutdown attempts, and skipped snapshots during removal
+- Propagated ignored direct recursive instance calls to the owning hook so failed SET operations leave device data unchanged
+- Preserved the replacement device's message routing and listeners when a previous instance is removed after shutdown
+- Treated a null result from `lastHistory()` as an empty history so the first entry can be stored
+- Made `removeService()` and `removeCharacteristic()` return `false` for foreign or previously removed instances
+
 ## 2026.12.05
 
 ### Fixed

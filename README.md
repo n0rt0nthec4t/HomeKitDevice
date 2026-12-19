@@ -345,7 +345,9 @@ await this.history(this.myService, {
 
 ### `set(values, ...args)`
 
-Forwards a write request to dispatch, which validates a plain-object payload before calling `onSet()` and registered handlers. Matching existing keys in `deviceData` receive cloned values only when every handler and its nested messages complete without throwing or rejecting. Success and invalid input resolve to `undefined`; dispatch failures reject with the original error. SET handler return values are ignored, so handlers must throw or reject to signal a failed write.
+When queued dispatch begins, SET checks that the payload is a plain object and validates the resulting device metadata, including standalone pairing fields. Invalid input resolves to `undefined` without calling handlers.
+
+SET snapshots values for existing, defined `deviceData` fields before calling `onSet()` and registered handlers. Handlers receive the original payload, including command-only fields. Changes to that payload during handling do not alter the snapshot. SET applies the snapshot only after every handler and nested operation succeeds. Success resolves to `undefined`. Cloning and dispatch failures reject with the original error. Handlers must throw or reject to signal a failed write.
 
 ### `get(values, ...args)`
 

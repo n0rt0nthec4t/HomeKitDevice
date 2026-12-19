@@ -254,7 +254,7 @@ export default class HomeKitDevice extends EventEmitter {
   static EVEHOME = undefined; // HomeKitHistory object
   static LOGGER = undefined; // Logging object
   static TYPE = 'base'; // String naming type of device
-  static VERSION = '2026.12.05'; // Code version
+  static VERSION = '2026.12.20'; // Code version
 
   // Persistent context namespace for this class. Subclasses may override to isolate their own context.
   static PERSISTENCE_NAMESPACE = 'HomeKitDevice';
@@ -286,9 +286,9 @@ export default class HomeKitDevice extends EventEmitter {
   #timers = new Map(); // Internal timers for this device
   #lifecycleTail = Promise.resolve(); // Settled tail keeps failures from blocking later work
   #lifecycleState = undefined; // Last teardown message; REMOVE can still release resources after SHUTDOWN
-  #activeLifecycle = undefined; // Active dispatch and its outstanding cross-device submissions
-  #shutdownAbort = new AbortController(); // Per-device shutdown intent; hooks still run on the lifecycle queue
-  #unpublishTail = Promise.resolve(); // Cancellation, late publication, and REMOVE share protocol teardown ordering
+  #waiting; // Cross-device dependencies of the current queue slot, allocated on first use
+  #shutdownAbort; // Per-device shutdown intent; hooks still run on the lifecycle queue
+  #unpublishTail; // Cancellation, late publication, and REMOVE share protocol teardown ordering
 
   /**
    * Create a HomeKit device instance.
@@ -331,6 +331,7 @@ export default class HomeKitDevice extends EventEmitter {
     if (typeof api?.hap === 'undefined' && isNaN(api?.version) === true && typeof api?.HAPLibraryVersion === 'function') {
       this.hap = api;
       this.backend = HomeKitDevice.HAP_NODEJS;
+      this.#shutdownAbort = new AbortController();
     }
 
     // Register once per runtime emitter without retaining discarded APIs.
@@ -447,7 +448,8 @@ export default class HomeKitDevice extends EventEmitter {
         throw new Error('Reentrant lifecycle message "' + HomeKitDevice.ADD + '" on the same device');
       }
       context.stateOwner = context;
-      if (this.#lifecycleState !== undefined || this.#shutdownAbort.signal.aborted === true) {
+      let signal = this.#shutdownAbort?.signal;
+      if (this.#lifecycleState !== undefined || signal?.aborted === true) {
         return;
       }
       if (options === null || typeof options !== 'object' || options.constructor !== Object) {
@@ -636,7 +638,7 @@ export default class HomeKitDevice extends EventEmitter {
         // and the forced initial update have configured their services and state.
         // Homebridge publishes requested external accessories through its platform
         // API, while standalone HAP-NodeJS accessories publish themselves directly.
-        if (this.#shutdownAbort.signal.aborted === true) {
+        if (signal?.aborted === true) {
           setupResult = undefined;
           return;
         }
@@ -656,12 +658,12 @@ export default class HomeKitDevice extends EventEmitter {
               let log = this.log;
               let cancelled = new Promise((resolve) => {
                 cancelPublication = resolve;
-                this.#shutdownAbort.signal.addEventListener('abort', cancelPublication, { once: true });
+                signal.addEventListener('abort', cancelPublication, { once: true });
               });
               // Normalise synchronous throws and stop publication if shutdown
               // arrives before the publisher starts in the next microtask.
               let publishing = Promise.resolve().then(() => {
-                if (this.#shutdownAbort.signal.aborted === false) {
+                if (signal.aborted === false) {
                   return accessory.publish({
                     username: accessory.username,
                     pincode: accessory.pincode,
@@ -670,23 +672,14 @@ export default class HomeKitDevice extends EventEmitter {
                 }
               });
               let result = await Promise.race([Promise.allSettled([publishing]), cancelled]);
-              if (this.#shutdownAbort.signal.aborted === true) {
+              if (signal.aborted === true) {
                 // Cancellation takes precedence over a concurrent rejection.
                 // Keep captured references for cleanup after REMOVE clears them.
-                this.#unpublishTail = this.#unpublishTail.then(() => accessory.unpublish()).catch((error) => {
-                  log?.warn?.('Failed to unpublish HAP-NodeJS accessory "%s": %s',
-                    accessory.displayName, String(error?.stack || error));
-                });
+                void this.#unpublish(accessory, log);
                 void publishing.catch((error) => {
                   log?.warn?.('Cancelled HAP publication failed for "%s": %s',
                     accessory.displayName, String(error?.stack || error));
-                }).then(() => {
-                  this.#unpublishTail = this.#unpublishTail.then(() => accessory.unpublish()).catch((error) => {
-                    log?.warn?.('Failed to unpublish HAP-NodeJS accessory "%s": %s',
-                      accessory.displayName, String(error?.stack || error));
-                  });
-                  return this.#unpublishTail;
-                });
+                }).then(() => this.#unpublish(accessory, log));
                 setupResult = undefined;
                 return;
               }
@@ -707,7 +700,7 @@ export default class HomeKitDevice extends EventEmitter {
               return false;
             }
           } finally {
-            this.#shutdownAbort.signal.removeEventListener('abort', cancelPublication);
+            signal?.removeEventListener('abort', cancelPublication);
           }
         }
 
@@ -772,6 +765,20 @@ export default class HomeKitDevice extends EventEmitter {
         this.#postSetupDetails = [];
       }
     });
+  }
+
+  /**
+   * Serialise standalone cleanup even when publication settles after REMOVE clears the device.
+   *
+   * @param {object} accessory Standalone accessory captured before teardown.
+   * @param {object|undefined} log Logger captured with the accessory.
+   * @returns {Promise<void>} Resolves after this cleanup attempt.
+   */
+  #unpublish(accessory, log) {
+    this.#unpublishTail = Promise.resolve(this.#unpublishTail).then(() => accessory.unpublish()).catch((error) => {
+      log?.warn?.('Failed to unpublish HAP-NodeJS accessory "%s": %s', accessory.displayName, String(error?.stack || error));
+    });
+    return this.#unpublishTail;
   }
 
   /**
@@ -978,7 +985,16 @@ export default class HomeKitDevice extends EventEmitter {
           // Every nested route belongs to its caller; reject recursive routes
           // and returns through another device that would wait on an ancestor.
           if (parent.device !== this || context.type === type) {
-            return Promise.reject(new Error('Reentrant lifecycle message "' + type + '" on the same device'));
+            let rejected = Promise.reject(new Error('Reentrant lifecycle message "' + type + '" on the same device'));
+            // Direct recursion fails the calling hook even if it ignores the promise.
+            // Ancestor calls and shutdown broadcasts handle their own rejections.
+            if (caller === context && context.type === type && type !== HomeKitDevice.SHUTDOWN) {
+              rejected.catch(() => {
+                // The hook collects the original rejection when it settles its children.
+              });
+              caller.children.push(rejected);
+            }
+            return rejected;
           }
           owner ??= context;
         }
@@ -987,6 +1003,7 @@ export default class HomeKitDevice extends EventEmitter {
 
     // Independent roots can also form a cycle. Treat outstanding cross-device
     // submissions as waits and reject before extending either queue.
+    let waiting;
     if (caller !== undefined && owner === undefined) {
       let remaining = [this];
       let seen = new Set();
@@ -997,59 +1014,49 @@ export default class HomeKitDevice extends EventEmitter {
         }
         if (seen.has(device) === false) {
           seen.add(device);
-          remaining.push(...(device.#activeLifecycle?.waiting.keys() ?? []));
+          remaining.push(...(device.#waiting?.keys() ?? []));
         }
       }
-      caller.waiting.set(this, (caller.waiting.get(this) ?? 0) + 1);
+      // Capture this slot's map so a late completion cannot release a later slot's wait.
+      caller.device.#waiting ??= new Map();
+      waiting = caller.device.#waiting;
+      waiting.set(this, (waiting.get(this) ?? 0) + 1);
     }
 
     // An active state owner rejects nested shutdown during dispatch. Such a
     // rejected request must not stop publication; accepted hooks stay queued.
-    if (type === HomeKitDevice.SHUTDOWN && this.backend === HomeKitDevice.HAP_NODEJS && owner?.stateOwner?.active !== true) {
-      this.#shutdownAbort.abort();
+    if (type === HomeKitDevice.SHUTDOWN && owner?.stateOwner?.active !== true) {
+      this.#shutdownAbort?.abort();
     }
 
-    let root = owner?.root ?? owner;
     let pending = (owner === undefined ? this.#lifecycleTail : owner.tail ?? Promise.resolve()).then(async () => {
       let context = {
-        device: this, type, active: true, parent, root, stateOwner: owner?.stateOwner,
-        waiting: root?.waiting ?? new Map(), children: [],
+        device: this, type, active: true, parent, stateOwner: owner?.stateOwner, children: [],
       };
-      if (owner === undefined) {
-        this.#activeLifecycle = context;
-      }
       return HomeKitDevice.#lifecycleContext.run(context, async () => {
-        let result = undefined;
-        let failed = false;
-        let failure = undefined;
+        let result;
+        let failure;
         try {
           try {
             result = await operation();
           } catch (error) {
-            failed = true;
-            failure = error;
+            failure = { reason: error };
           }
-          // Hooks may submit work without awaiting it. Keep ownership active
-          // until every descendant completes, including work spawned by children.
-          if (owner === undefined) {
-            while (context.children.length > 0) {
-              for (let child of await Promise.allSettled(context.children.splice(0))) {
-                if (child.status === 'rejected' && failed === false) {
-                  failed = true;
-                  failure = child.reason;
-                }
-              }
-            }
+          // Each operation waits for its own children, including work submitted
+          // outside hooks. A child settles only after its descendants have settled.
+          while (context.children.length > 0) {
+            let children = await Promise.allSettled(context.children.splice(0));
+            failure ??= children.find((child) => child.status === 'rejected');
           }
-          if (failed === true) {
-            throw failure;
+          if (failure !== undefined) {
+            throw failure.reason;
           }
           return result;
         } finally {
           context.active = false;
           if (owner === undefined) {
-            context.waiting.clear();
-            this.#activeLifecycle = undefined;
+            this.#waiting?.clear();
+            this.#waiting = undefined;
             // Keep in-progress shutdown visible to later global callers until
             // hooks, descendants, and lifecycle cleanup have all settled.
             if (this.#lifecycleState === HomeKitDevice.SHUTDOWN && HomeKitDevice.#deviceRegistry.get(this.#uuid) === this) {
@@ -1060,13 +1067,13 @@ export default class HomeKitDevice extends EventEmitter {
         }
       });
     });
-    if (caller !== undefined && owner === undefined) {
+    if (waiting !== undefined) {
       pending = pending.finally(() => {
-        let count = caller.waiting.get(this) ?? 0;
+        let count = waiting.get(this) ?? 0;
         if (count > 1) {
-          caller.waiting.set(this, count - 1);
+          waiting.set(this, count - 1);
         } else {
-          caller.waiting.delete(this);
+          waiting.delete(this);
         }
       });
     }
@@ -1075,10 +1082,7 @@ export default class HomeKitDevice extends EventEmitter {
     });
     if (owner !== undefined) {
       owner.tail = settled;
-      root.children.push(pending);
-      if (owner !== root) {
-        owner.children.push(pending);
-      }
+      owner.children.push(pending);
     } else {
       this.#lifecycleTail = settled;
     }
@@ -1121,7 +1125,10 @@ export default class HomeKitDevice extends EventEmitter {
     let failed = false;
     let failure = undefined;
     let handled = false;
-    let handler = HomeKitDevice.#listeners.get(this.#uuid)?.get(type) ?? [];
+    // REMOVE can run after shutdown has released this UUID to another instance.
+    let handler = HomeKitDevice.#deviceRegistry.get(this.#uuid) === this
+      ? HomeKitDevice.#listeners.get(this.#uuid)?.get(type) ?? []
+      : [];
     try {
       // Resolve the named hook, such as HomeKitDevice.onAdd -> onAdd.
       let methodName = typeof type === 'string' ? type.match(/\.?(on[A-Z][a-zA-Z0-9]*)$/)?.[1] : undefined;
@@ -1226,23 +1233,43 @@ export default class HomeKitDevice extends EventEmitter {
         };
       };
 
-      // Snapshot this message's bridged HAP changes locally. External HAP and
-      // Matter accessories use separate persistence paths.
-      let originalAccessory =
-        this.backend === HomeKitDevice.HOMEBRIDGE &&
-        this.accessory !== undefined &&
-        this.accessory?._associatedPlatform !== undefined &&
-        typeof this.#platform?.updatePlatformAccessories === 'function'
-          ? snapshotAccessoryCache(this.accessory)
-          : [];
+      // REMOVE discards the accessory. SHUTDOWN can still persist hook changes,
+      // but a failed snapshot must never prevent cleanup or leave the device registered.
+      let originalAccessory;
+      try {
+        if (
+          type !== HomeKitDevice.REMOVE &&
+          this.accessory?._associatedPlatform !== undefined &&
+          typeof this.#platform?.updatePlatformAccessories === 'function'
+        ) {
+          originalAccessory = snapshotAccessoryCache(this.accessory);
+        }
+      } catch (error) {
+        if (type !== HomeKitDevice.SHUTDOWN) {
+          throw error;
+        }
+        failed = true;
+        failure = error;
+        this.log?.warn?.('Failed to snapshot HAP cache during shutdown for "%s": %s', this.deviceData.description, String(error));
+      }
 
       // These lifecycle routes run hooks before their setup, cleanup, or SET commit.
       if ([HomeKitDevice.ADD, HomeKitDevice.REMOVE, HomeKitDevice.SET, HomeKitDevice.SHUTDOWN].includes(type) === true) {
-        if (
-          type === HomeKitDevice.SET &&
-          (message === null || typeof message !== 'object' || message.constructor !== Object)
-        ) {
-          return;
+        let setValues;
+        if (type === HomeKitDevice.SET) {
+          if (message === null || typeof message !== 'object' || message.constructor !== Object) {
+            return;
+          }
+
+          // Validate only the fields SET can commit. Command-only values stay
+          // on the original message for handlers and need not be cloneable.
+          let changes = Object.fromEntries(
+            Object.entries(message).filter(([key]) => Object.hasOwn(this.deviceData, key) && this.deviceData[key] !== undefined),
+          );
+          if (this.#validDeviceData({ ...this.deviceData, ...changes }, true) === false) {
+            return;
+          }
+          setValues = structuredClone(changes);
         }
 
         // Reject overlapping state ownership only after validating the payload.
@@ -1310,9 +1337,12 @@ export default class HomeKitDevice extends EventEmitter {
 
         // Special teardown for REMOVE
         if (type === HomeKitDevice.REMOVE) {
-          // Remove this device's registry entry and registered message listeners.
-          HomeKitDevice.#deviceRegistry.delete(this.#uuid);
-          HomeKitDevice.#listeners.delete(this.#uuid);
+          // Recheck after awaited hooks. Clear late listeners only if no replacement owns the UUID.
+          let registered = HomeKitDevice.#deviceRegistry.get(this.#uuid);
+          if (registered === this || registered === undefined) {
+            HomeKitDevice.#deviceRegistry.delete(this.#uuid);
+            HomeKitDevice.#listeners.delete(this.#uuid);
+          }
 
           try {
             try {
@@ -1347,11 +1377,7 @@ export default class HomeKitDevice extends EventEmitter {
           }
 
           if (this.accessory !== undefined && this.#platform === undefined) {
-            this.#unpublishTail = this.#unpublishTail.then(() => this.accessory.unpublish()).catch((error) => {
-              this?.log?.warn?.('Failed to unpublish HAP-NodeJS accessory "%s": %s',
-                this.deviceData.description, String(error?.stack || error));
-            });
-            await this.#unpublishTail;
+            await this.#unpublish(this.accessory, this.log);
           }
 
           this.deviceData = {};
@@ -1365,16 +1391,9 @@ export default class HomeKitDevice extends EventEmitter {
           this.#platform = undefined;
         }
 
-        // Apply requested values only after every SET hook and listener completes
-        // without throwing, so a rejected device command cannot appear accepted.
-        if (type === HomeKitDevice.SET) {
-          if (failed === false) {
-            Object.entries(message).forEach(([key, value]) => {
-              if (this.deviceData?.[key] !== undefined) {
-                this.deviceData[key] = structuredClone(value);
-              }
-            });
-          }
+        // Commit the validated snapshot only after all handlers succeed.
+        if (type === HomeKitDevice.SET && failed === false) {
+          Object.assign(this.deviceData, setValues);
         }
       } else if (type === HomeKitDevice.UPDATE) {
         if (
@@ -1400,6 +1419,23 @@ export default class HomeKitDevice extends EventEmitter {
 
         // Metadata stays in sync even when no update hook needs to run.
         await this.#updateAccessoryMetadata(merged);
+
+        // Notify before update hooks, but defer notification failures until
+        // the incoming state and bridged accessory changes have been committed.
+        if (typeof merged.online === 'boolean' && merged.online !== this.deviceData.online) {
+          if (merged.online === true) {
+            this.log?.success?.('Device "%s" is online', merged.description);
+          } else {
+            this.log?.warn?.('Device "%s" is offline', merged.description);
+          }
+
+          try {
+            await this.#dispatchMessage(merged.online === true ? HomeKitDevice.ONLINE : HomeKitDevice.OFFLINE);
+          } catch (error) {
+            failed = true;
+            failure = error;
+          }
+        }
 
         if (changed === true || (typeof args?.[0] === 'object' && args?.[0]?.force === true)) {
           await callLifecycleHooks('onUpdate', [merged, ...args], 'handler for UPDATE');
@@ -1439,7 +1475,7 @@ export default class HomeKitDevice extends EventEmitter {
           // entry. Deep comparison preserves nested value types and ignores object key order.
           if (options?.force !== true && typeof this.historyService?.lastHistory === 'function') {
             let last = this.historyService.lastHistory(target);
-            if (typeof last === 'object') {
+            if (last !== null && typeof last === 'object') {
               let changed = Object.keys(entry).some((key) => {
                 if (key === 'time') {
                   return false;
@@ -1488,12 +1524,7 @@ export default class HomeKitDevice extends EventEmitter {
       }
 
       // Persist bridged HAP changes made by hooks or registered listeners.
-      if (
-        this.backend === HomeKitDevice.HOMEBRIDGE &&
-        this.accessory !== undefined &&
-        this.accessory?._associatedPlatform !== undefined &&
-        typeof this.#platform?.updatePlatformAccessories === 'function'
-      ) {
+      if (originalAccessory !== undefined && this.accessory?._associatedPlatform !== undefined) {
         let updatedAccessory = snapshotAccessoryCache(this.accessory);
         if (isDeepStrictEqual(originalAccessory, updatedAccessory) === false) {
           try {
@@ -1855,8 +1886,11 @@ export default class HomeKitDevice extends EventEmitter {
       return false;
     }
 
-    // An instance already identifies the exact service and avoids another lookup.
+    // A foreign or detached instance can share the UUID of a current service.
     if (isServiceInstance === true) {
+      if (this.accessory.services?.includes(serviceOrType) !== true) {
+        return false;
+      }
       service = serviceOrType;
     } else if (
       serviceOrType !== undefined &&
@@ -2164,8 +2198,11 @@ export default class HomeKitDevice extends EventEmitter {
       return false;
     }
 
-    // An instance already identifies the exact characteristic to remove.
+    // Match instances by identity so a stale reference cannot target a replacement.
     if (isCharacteristicInstance === true) {
+      if (service.characteristics.includes(characteristicOrType) === false) {
+        return false;
+      }
       characteristic = characteristicOrType;
     } else if (characteristicOrType !== undefined) {
       // Match by UUID instead of getCharacteristic(), because HAP may create an
@@ -2418,20 +2455,6 @@ export default class HomeKitDevice extends EventEmitter {
           deviceData.description,
           String(error?.stack || error),
         );
-      }
-    }
-
-    if (typeof deviceData?.online === 'boolean' && deviceData.online !== this.deviceData.online) {
-      // Online notifications belong to the current UPDATE slot; dispatch internally
-      // so they complete before its state commit without submitting another queue slot.
-      if (deviceData.online === false) {
-        this?.log?.warn?.('Device "%s" is offline', deviceData.description);
-        await this.#dispatchMessage(HomeKitDevice.OFFLINE);
-      }
-
-      if (deviceData.online === true) {
-        this?.log?.success?.('Device "%s" is online', deviceData.description);
-        await this.#dispatchMessage(HomeKitDevice.ONLINE);
       }
     }
   }
