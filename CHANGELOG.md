@@ -2,6 +2,12 @@
 
 All notable changes to the `HomeKitDevice` module are documented in this file.
 
+## 2026.12.27
+
+### Changed
+
+- Made initial values explicit for lifecycle fields and local variables without changing device behaviour.
+
 ## 2026.12.20
 
 ### Changed

@@ -254,7 +254,7 @@ export default class HomeKitDevice extends EventEmitter {
   static EVEHOME = undefined; // HomeKitHistory object
   static LOGGER = undefined; // Logging object
   static TYPE = 'base'; // String naming type of device
-  static VERSION = '2026.12.20'; // Code version
+  static VERSION = '2026.12.27'; // Code version
 
   // Persistent context namespace for this class. Subclasses may override to isolate their own context.
   static PERSISTENCE_NAMESPACE = 'HomeKitDevice';
@@ -286,9 +286,9 @@ export default class HomeKitDevice extends EventEmitter {
   #timers = new Map(); // Internal timers for this device
   #lifecycleTail = Promise.resolve(); // Settled tail keeps failures from blocking later work
   #lifecycleState = undefined; // Last teardown message; REMOVE can still release resources after SHUTDOWN
-  #waiting; // Cross-device dependencies of the current queue slot, allocated on first use
-  #shutdownAbort; // Per-device shutdown intent; hooks still run on the lifecycle queue
-  #unpublishTail; // Cancellation, late publication, and REMOVE share protocol teardown ordering
+  #waiting = undefined; // Cross-device dependencies of the current queue slot, allocated on first use
+  #shutdownAbort = undefined; // Per-device shutdown intent; hooks still run on the lifecycle queue
+  #unpublishTail = undefined; // Cancellation, late publication, and REMOVE share protocol teardown ordering
 
   /**
    * Create a HomeKit device instance.
@@ -1003,7 +1003,7 @@ export default class HomeKitDevice extends EventEmitter {
 
     // Independent roots can also form a cycle. Treat outstanding cross-device
     // submissions as waits and reject before extending either queue.
-    let waiting;
+    let waiting = undefined;
     if (caller !== undefined && owner === undefined) {
       let remaining = [this];
       let seen = new Set();
@@ -1034,8 +1034,8 @@ export default class HomeKitDevice extends EventEmitter {
         device: this, type, active: true, parent, stateOwner: owner?.stateOwner, children: [],
       };
       return HomeKitDevice.#lifecycleContext.run(context, async () => {
-        let result;
-        let failure;
+        let result = undefined;
+        let failure = undefined;
         try {
           try {
             result = await operation();
@@ -1235,7 +1235,7 @@ export default class HomeKitDevice extends EventEmitter {
 
       // REMOVE discards the accessory. SHUTDOWN can still persist hook changes,
       // but a failed snapshot must never prevent cleanup or leave the device registered.
-      let originalAccessory;
+      let originalAccessory = undefined;
       try {
         if (
           type !== HomeKitDevice.REMOVE &&
@@ -1255,7 +1255,7 @@ export default class HomeKitDevice extends EventEmitter {
 
       // These lifecycle routes run hooks before their setup, cleanup, or SET commit.
       if ([HomeKitDevice.ADD, HomeKitDevice.REMOVE, HomeKitDevice.SET, HomeKitDevice.SHUTDOWN].includes(type) === true) {
-        let setValues;
+        let setValues = undefined;
         if (type === HomeKitDevice.SET) {
           if (message === null || typeof message !== 'object' || message.constructor !== Object) {
             return;
